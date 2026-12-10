@@ -121,12 +121,23 @@ namespace BuildSizeAnalyzer
             return new BuildSizeIssue
             {
                 title = "Uncompressed texture",
-                problem = $"{(isCompressed ? "Compression is on, but" : "Compression is off, and")} Unity can't compress {size.x} x {size.y}{(hasMipmaps ? " with mipmaps" : "")}.",
-                fix = (hasMipmaps
-                    ? "Turn off Generate Mipmaps and make both sides multiples of 4, or make both sides powers of two."
-                    : "Resize the image so both sides are multiples of 4.") + (isCompressed ? "" : " Then choose a compressed format."),
+                problem = $"{(isCompressed ? "Compression is on, but" : "Compression is off, and")} Unity can't compress {size.x} x {size.y}{(IsEtc1(target) ? " as ETC" : "")}{(hasMipmaps ? " with mipmaps" : "")}.",
+                fix = DescribeSizeFix(target, hasMipmaps, platform) + (isCompressed ? "" : " Then choose a compressed format."),
                 saving = Math.Max(0, asset.size - (long)compressedSize)
             };
+        }
+
+        static string DescribeSizeFix(GraphicsFormat format, bool hasMipmaps, string platform)
+        {
+            if (hasMipmaps)
+                return IsEtc1(format)
+                    ? "Make both sides powers of two."
+                    : "Turn off Generate Mipmaps and make both sides multiples of 4, or make both sides powers of two.";
+
+            var resize = $"Resize the image so both sides are {(IsEtc1(format) ? "powers of two" : "multiples of 4")}";
+            return platform == NamedBuildTarget.Android.TargetName
+                ? $"{resize}, or switch Android's texture compression format to ASTC in Player Settings."
+                : $"{resize}.";
         }
 
         static BuildSizeIssue CheckTextureSize(AssetSizeEntry asset, TextureImporter importer, string platform)
@@ -264,10 +275,15 @@ namespace BuildSizeAnalyzer
             if (!GraphicsFormatUtility.IsCompressedFormat(format))
                 return false;
 
-            if (hasMipmaps)
+            if (hasMipmaps || IsEtc1(format))
                 return Mathf.IsPowerOfTwo(size.x) && Mathf.IsPowerOfTwo(size.y);
 
             return GraphicsFormatUtility.IsASTCFormat(format) || size.x % 4 == 0 && size.y % 4 == 0;
+        }
+
+        static bool IsEtc1(GraphicsFormat format)
+        {
+            return format == GraphicsFormat.RGB_ETC_UNorm;
         }
 
         static int GetMaxSize(TextureImporter importer, string platform)

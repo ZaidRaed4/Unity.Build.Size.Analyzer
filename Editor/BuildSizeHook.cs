@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
@@ -69,11 +70,26 @@ namespace BuildSizeAnalyzer
 
             return new BuildSizeData
             {
-                totalSize = report.GetFiles().Sum(f => (long)f.size),
+                totalSize = report.GetFiles().Where(f => IsShipped(f.path)).Sum(f => (long)f.size),
                 buildTarget = report.summary.platform.ToString(),
                 timestamp = DateTime.UtcNow.ToString("o"),
                 assets = assets
             };
+        }
+
+        static bool IsShipped(string path)
+        {
+            var fullPath = Path.GetFullPath(path);
+            return !IsInside(fullPath, "Library")
+                && !IsInside(fullPath, "Temp")
+                && fullPath.IndexOf("DontShipIt", StringComparison.OrdinalIgnoreCase) < 0
+                && fullPath.IndexOf("DoNotShip", StringComparison.OrdinalIgnoreCase) < 0
+                && !fullPath.EndsWith(".symbols.zip", StringComparison.OrdinalIgnoreCase);
+        }
+
+        static bool IsInside(string fullPath, string projectFolder)
+        {
+            return fullPath.StartsWith(Path.GetFullPath(projectFolder) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
         }
     }
 }

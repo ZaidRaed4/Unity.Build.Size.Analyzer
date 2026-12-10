@@ -88,8 +88,8 @@ namespace BuildSizeAnalyzer
         {
             var summary = new VisualElement();
             summary.AddToClassList("summary");
-            totalValue = AddStat(summary, "Total build");
-            assetsValue = AddStat(summary, "Assets");
+            totalValue = AddStat(summary, "Build size");
+            assetsValue = AddStat(summary, "Assets before compression");
             targetValue = AddStat(summary, "Target");
             dateValue = AddStat(summary, "Built");
             return summary;
@@ -359,7 +359,7 @@ namespace BuildSizeAnalyzer
 
             foreach (var issue in found)
             {
-                var saving = issue.saving > 0 ? $"could save about {EditorUtility.FormatBytes(issue.saving)}" : "saving depends on whether you need it";
+                var saving = issue.saving > 0 ? $"could save about {EditorUtility.FormatBytes(issue.saving)} before compression" : "saving depends on whether you need it";
                 var header = new VisualElement();
                 header.AddToClassList("detail-header");
                 details.Add(header);
