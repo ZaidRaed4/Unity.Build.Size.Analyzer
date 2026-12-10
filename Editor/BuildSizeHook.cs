@@ -2,37 +2,86 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 using UnityEngine;
 
 namespace BuildSizeAnalyzer
 {
-    public class BuildSizeHook : IPostprocessBuildWithReport
+    public class BuildSizeHook : IPreprocessBuildWithReport, IPostprocessBuildWithReport
     {
         const string UnknownPath = "(no source asset)";
+        const string FailedBuildPath = "Library/BuildSizeAnalyzer/failed-build.json";
 
         public int callbackOrder => int.MaxValue;
+
+        public void OnPreprocessBuild(BuildReport report)
+        {
+            EditorApplication.delayCall -= SaveFailedBuild;
+            EditorApplication.delayCall += SaveFailedBuild;
+        }
 
         public void OnPostprocessBuild(BuildReport report)
         {
             try
             {
                 var data = Collect(report);
+                var message = $"Build Size Analyzer: saved {data.assets.Count} assets to {BuildSizeData.FilePath}";
 
                 if (data.assets.Count == 0)
                 {
-                    Debug.LogWarning("Build Size Analyzer: Unity reused cached content and reported no asset sizes, so the last report was kept. Run a clean build to refresh it.");
-                    return;
+                    var previous = LoadPrevious(data.buildTarget);
+
+                    if (previous == null)
+                    {
+                        Debug.LogWarning($"Build Size Analyzer: Unity reused cached assets and there are no saved asset sizes for {data.buildTarget}. Run a clean build once to get them.");
+                        return;
+                    }
+
+                    data.assets = previous.assets;
+                    message = "Build Size Analyzer: Unity reused cached assets, so the build size was updated and the asset sizes were kept.";
                 }
 
                 data.Save();
-                Debug.Log($"Build Size Analyzer: saved {data.assets.Count} assets to {BuildSizeData.FilePath}");
+                File.Delete(FailedBuildPath);
+                Debug.Log(message);
             }
             catch (Exception e)
             {
                 Debug.LogWarning($"Build Size Analyzer: could not save the build report. {e}");
             }
+        }
+
+        static void SaveFailedBuild()
+        {
+            try
+            {
+                var report = BuildReport.GetLatestReport();
+
+                if (report == null || (report.summary.result != BuildResult.Failed && report.summary.result != BuildResult.Cancelled))
+                {
+                    return;
+                }
+
+                var data = Collect(report);
+
+                if (data.assets.Count > 0)
+                {
+                    data.Save(FailedBuildPath);
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"Build Size Analyzer: could not read the failed build. {e}");
+            }
+        }
+
+        static BuildSizeData LoadPrevious(string buildTarget)
+        {
+            return new[] { FailedBuildPath, BuildSizeData.FilePath }
+                .Select(path => BuildSizeData.Load(path))
+                .FirstOrDefault(data => data != null && data.buildTarget == buildTarget);
         }
 
         static BuildSizeData Collect(BuildReport report)

@@ -17,16 +17,20 @@ namespace BuildSizeAnalyzer
         public string timestamp;
         public List<AssetSizeEntry> assets = new List<AssetSizeEntry>();
 
-        public static BuildSizeData Load()
+        public static BuildSizeData Load(string path = FilePath)
         {
-            return File.Exists(FilePath) ? JsonUtility.FromJson<BuildSizeData>(File.ReadAllText(FilePath)) : null;
+            return File.Exists(path) ? JsonUtility.FromJson<BuildSizeData>(File.ReadAllText(path)) : null;
         }
 
-        public void Save()
+        public void Save(string path = FilePath)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
-            File.WriteAllText(FilePath, JsonUtility.ToJson(this, true));
-            Saved?.Invoke();
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllText(path, JsonUtility.ToJson(this, true));
+
+            if (path == FilePath)
+            {
+                Saved?.Invoke();
+            }
         }
     }
 
