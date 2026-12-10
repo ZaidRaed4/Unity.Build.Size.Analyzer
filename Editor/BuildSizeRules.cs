@@ -16,6 +16,7 @@ namespace BuildSizeAnalyzer
         public string problem;
         public string fix;
         public long saving;
+        public Action<AssetImporter> applyFix;
     }
 
     public static class BuildSizeRules
@@ -84,45 +85,46 @@ namespace BuildSizeAnalyzer
             if (importer.filterMode == FilterMode.Point)
                 return null;
 
-            var importerFormat = importer.GetAutomaticFormat(platform);
-            var format = GraphicsFormatUtility.GetGraphicsFormat((TextureFormat)importerFormat, false);
+            var currentFormat = importer.GetAutomaticFormat(platform);
+            var current = ToGraphicsFormat(currentFormat);
+            var isCompressed = GraphicsFormatUtility.IsCompressedFormat(current);
+            var bytesPerPixel = GraphicsFormatUtility.GetBlockSize(current);
+            if (!isCompressed && bytesPerPixel < 2)
+                return null;
 
-            if (!GraphicsFormatUtility.IsCompressedFormat(format))
+            var target = GetCompressedFormat(importer, platform);
+            if (!GraphicsFormatUtility.IsCompressedFormat(target))
+                return null;
+
+            var isFlat = importer.textureShape == TextureImporterShape.Texture2D;
+            var size = GetImportedSize(importer, GetMaxSize(importer, platform));
+            var hasMipmaps = importer.mipmapEnabled;
+            var canCompress = !isFlat || CanCompress(target, size, hasMipmaps);
+            var compressedBytesPerPixel = GetCompressedBytesPerPixel(target);
+
+            if (canCompress)
             {
-                var bytesPerPixel = GraphicsFormatUtility.GetBlockSize(format);
-                if (bytesPerPixel < 2 || !IsUncompressedByChoice(importer, platform))
+                if (isCompressed)
                     return null;
 
                 return new BuildSizeIssue
                 {
                     title = "Uncompressed texture",
-                    problem = $"Stored as {importerFormat}, which takes about {bytesPerPixel} times the space of a compressed texture.",
+                    problem = $"Stored as {currentFormat}, which takes about {bytesPerPixel / compressedBytesPerPixel:0.#} times the space of a compressed texture.",
                     fix = "Choose a compressed format in the texture's import settings.",
-                    saving = asset.size - asset.size / bytesPerPixel
+                    saving = (long)(asset.size * (1 - compressedBytesPerPixel / bytesPerPixel)),
+                    applyFix = i => BuildSizeFixes.CompressTexture((TextureImporter)i, platform)
                 };
             }
 
-            if (importer.textureShape != TextureImporterShape.Texture2D)
-                return null;
-
-            var size = GetImportedSize(importer, platform);
-            var needsPowerOfTwo = importer.mipmapEnabled;
-            var canCompress = needsPowerOfTwo
-                ? Mathf.IsPowerOfTwo(size.x) && Mathf.IsPowerOfTwo(size.y)
-                : GraphicsFormatUtility.IsASTCFormat(format) || size.x % 4 == 0 && size.y % 4 == 0;
-            if (canCompress)
-                return null;
-
-            var blockPixels = GraphicsFormatUtility.GetBlockWidth(format) * GraphicsFormatUtility.GetBlockHeight(format);
-            var compressedSize = (double)size.x * size.y * GraphicsFormatUtility.GetBlockSize(format) / blockPixels * (needsPowerOfTwo ? 4.0 / 3 : 1);
-
+            var compressedSize = size.x * size.y * compressedBytesPerPixel * (hasMipmaps ? 4.0 / 3 : 1);
             return new BuildSizeIssue
             {
                 title = "Uncompressed texture",
-                problem = $"Compression is on, but Unity can't compress {size.x} x {size.y}{(needsPowerOfTwo ? " with mipmaps" : "")}, so it's stored uncompressed.",
-                fix = needsPowerOfTwo
+                problem = $"{(isCompressed ? "Compression is on, but" : "Compression is off, and")} Unity can't compress {size.x} x {size.y}{(hasMipmaps ? " with mipmaps" : "")}.",
+                fix = (hasMipmaps
                     ? "Turn off Generate Mipmaps and make both sides multiples of 4, or make both sides powers of two."
-                    : "Resize the image so both sides are multiples of 4.",
+                    : "Resize the image so both sides are multiples of 4.") + (isCompressed ? "" : " Then choose a compressed format."),
                 saving = Math.Max(0, asset.size - (long)compressedSize)
             };
         }
@@ -132,19 +134,31 @@ namespace BuildSizeAnalyzer
             if (importer.textureShape != TextureImporterShape.Texture2D)
                 return null;
 
-            var size = GetImportedSize(importer, platform);
+            var size = GetImportedSize(importer, GetMaxSize(importer, platform));
             var longest = Mathf.Max(size.x, size.y);
             if (longest <= MaxTextureSize)
                 return null;
 
             var scale = (double)MaxTextureSize / longest;
-            return new BuildSizeIssue
+            var issue = new BuildSizeIssue
             {
                 title = "Oversized texture",
                 problem = $"Imported at {size.x} x {size.y}.",
-                fix = $"Lower Max Size to {MaxTextureSize} or less, unless it needs the extra detail.",
                 saving = (long)(asset.size * (1 - scale * scale))
             };
+
+            var target = GetCompressedFormat(importer, platform);
+            var limited = GetImportedSize(importer, MaxTextureSize);
+            if (CanCompress(target, size, false) && !CanCompress(target, limited, false))
+            {
+                issue.problem += $" Lowering Max Size would make it {limited.x} x {limited.y}, which Unity can't compress.";
+                issue.fix = $"Resize the image to fit inside {MaxTextureSize} x {MaxTextureSize} with both sides multiples of 4, unless it needs the extra detail.";
+                return issue;
+            }
+
+            issue.fix = $"Lower Max Size to {MaxTextureSize} or less, unless it needs the extra detail.";
+            issue.applyFix = i => BuildSizeFixes.LimitTextureSize((TextureImporter)i, platform, MaxTextureSize);
+            return issue;
         }
 
         static BuildSizeIssue CheckSpriteMipmaps(AssetSizeEntry asset, TextureImporter importer)
@@ -157,16 +171,14 @@ namespace BuildSizeAnalyzer
                 title = "Mipmaps on sprite",
                 problem = "Mipmaps add about a third to the size, and UI sprites rarely need them.",
                 fix = "Turn off Generate Mipmaps, unless the sprite is often drawn much smaller than its full size.",
-                saving = asset.size / 4
+                saving = asset.size / 4,
+                applyFix = i => ((TextureImporter)i).mipmapEnabled = false
             };
         }
 
         static BuildSizeIssue CheckAudioCompression(AssetSizeEntry asset, AudioImporter importer, string platform)
         {
-            var settings = importer.ContainsSampleSettingsOverride(platform)
-                ? importer.GetOverrideSampleSettings(platform)
-                : importer.defaultSampleSettings;
-            if (settings.compressionFormat != AudioCompressionFormat.PCM)
+            if (BuildSizeFixes.GetAudioSettings(importer, platform).compressionFormat != AudioCompressionFormat.PCM)
                 return null;
 
             var clip = AssetDatabase.LoadAssetAtPath<AudioClip>(asset.path);
@@ -182,7 +194,8 @@ namespace BuildSizeAnalyzer
                 title = "Uncompressed audio",
                 problem = $"A {clip.length:0.#} second clip stored as uncompressed PCM.",
                 fix = "Set Compression Format to Vorbis in the clip's import settings.",
-                saving = asset.size * 4 / 5
+                saving = asset.size * 4 / 5,
+                applyFix = i => BuildSizeFixes.CompressAudio((AudioImporter)i, platform)
             };
         }
 
@@ -227,23 +240,46 @@ namespace BuildSizeAnalyzer
                 return BitConverter.ToString(md5.ComputeHash(stream));
         }
 
-        static bool IsUncompressedByChoice(TextureImporter importer, string platform)
+        static GraphicsFormat GetCompressedFormat(TextureImporter importer, string platform)
         {
-            var settings = GetTextureSettings(importer, platform);
-            return settings.format != TextureImporterFormat.Automatic || settings.textureCompression == TextureImporterCompression.Uncompressed;
+            var format = ToGraphicsFormat(importer.GetAutomaticFormat(platform));
+            return importer.filterMode == FilterMode.Point || GraphicsFormatUtility.IsCompressedFormat(format)
+                ? format
+                : ToGraphicsFormat(BuildSizeFixes.GetCompressedFormat(importer, platform));
         }
 
-        static TextureImporterPlatformSettings GetTextureSettings(TextureImporter importer, string platform)
+        static GraphicsFormat ToGraphicsFormat(TextureImporterFormat format)
         {
-            var settings = importer.GetPlatformTextureSettings(platform);
-            return settings.overridden ? settings : importer.GetDefaultPlatformTextureSettings();
+            return GraphicsFormatUtility.GetGraphicsFormat((TextureFormat)format, false);
         }
 
-        static Vector2Int GetImportedSize(TextureImporter importer, string platform)
+        static double GetCompressedBytesPerPixel(GraphicsFormat format)
+        {
+            var blockPixels = GraphicsFormatUtility.GetBlockWidth(format) * GraphicsFormatUtility.GetBlockHeight(format);
+            return (double)GraphicsFormatUtility.GetBlockSize(format) / blockPixels;
+        }
+
+        static bool CanCompress(GraphicsFormat format, Vector2Int size, bool hasMipmaps)
+        {
+            if (!GraphicsFormatUtility.IsCompressedFormat(format))
+                return false;
+
+            if (hasMipmaps)
+                return Mathf.IsPowerOfTwo(size.x) && Mathf.IsPowerOfTwo(size.y);
+
+            return GraphicsFormatUtility.IsASTCFormat(format) || size.x % 4 == 0 && size.y % 4 == 0;
+        }
+
+        static int GetMaxSize(TextureImporter importer, string platform)
+        {
+            return BuildSizeFixes.GetTextureSettings(importer, platform).maxTextureSize;
+        }
+
+        static Vector2Int GetImportedSize(TextureImporter importer, int maxSize)
         {
             importer.GetSourceTextureWidthAndHeight(out var width, out var height);
 
-            var scale = (float)GetTextureSettings(importer, platform).maxTextureSize / Mathf.Max(width, height, 1);
+            var scale = (float)maxSize / Mathf.Max(width, height, 1);
             if (scale < 1)
             {
                 width = Mathf.Max(1, Mathf.RoundToInt(width * scale));

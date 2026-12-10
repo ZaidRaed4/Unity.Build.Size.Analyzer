@@ -13,6 +13,7 @@ namespace BuildSizeAnalyzer
     {
         const string StylePath = "Packages/com.buildsizeanalyzer.editor/Editor/BuildSizeWindow.uss";
         const string AllTypes = "All types";
+        const int MaxListedAssets = 10;
         const string NoReportMessage = "No build report yet. Build your project and the results will show up here.";
         const string BrokenReportMessage = "The last build report could not be read. Build your project again to replace it.";
 
@@ -32,6 +33,7 @@ namespace BuildSizeAnalyzer
         Label targetValue;
         Label dateValue;
         Label footer;
+        Button fixAll;
         MultiColumnListView list;
         ScrollView details;
 
@@ -77,9 +79,7 @@ namespace BuildSizeAnalyzer
             details.AddToClassList("details");
             content.Add(details);
 
-            footer = new Label();
-            footer.AddToClassList("footer");
-            content.Add(footer);
+            content.Add(CreateFooter());
 
             Reload();
         }
@@ -132,6 +132,20 @@ namespace BuildSizeAnalyzer
 
             toolbar.Add(new ToolbarButton(Reload) { text = "Refresh" });
             return toolbar;
+        }
+
+        VisualElement CreateFooter()
+        {
+            var bar = new VisualElement();
+            bar.AddToClassList("footer");
+
+            footer = new Label();
+            footer.AddToClassList("footer-text");
+            bar.Add(footer);
+
+            fixAll = new Button(ConfirmFixAll);
+            bar.Add(fixAll);
+            return bar;
         }
 
         VisualElement CreateList()
@@ -299,6 +313,10 @@ namespace BuildSizeAnalyzer
             ShowDetails(null);
 
             footer.text = $"{rows.Count} of {data.assets.Count} assets, {EditorUtility.FormatBytes(rows.Sum(a => a.size))}";
+
+            var fixableCount = GetShownFixes().Count;
+            fixAll.text = $"Fix all ({fixableCount})";
+            fixAll.SetEnabled(fixableCount > 0);
         }
 
         IEnumerable<AssetSizeEntry> Sort(IEnumerable<AssetSizeEntry> entries)
@@ -342,7 +360,17 @@ namespace BuildSizeAnalyzer
             foreach (var issue in found)
             {
                 var saving = issue.saving > 0 ? $"could save about {EditorUtility.FormatBytes(issue.saving)}" : "saving depends on whether you need it";
-                AddDetail($"{issue.title}, {saving}", "detail-title");
+                var header = new VisualElement();
+                header.AddToClassList("detail-header");
+                details.Add(header);
+
+                var title = new Label($"{issue.title}, {saving}");
+                title.AddToClassList("detail-title");
+                header.Add(title);
+
+                if (issue.applyFix != null)
+                    header.Add(new Button(() => Fix(entry, issue)) { text = "Fix" });
+
                 AddDetail(issue.problem, "detail-text");
                 AddDetail(issue.fix, "detail-text");
             }
@@ -353,6 +381,55 @@ namespace BuildSizeAnalyzer
             var label = new Label(text);
             label.AddToClassList(className);
             details.Add(label);
+        }
+
+        void Fix(AssetSizeEntry entry, BuildSizeIssue issue)
+        {
+            ApplyFixes(new Dictionary<string, List<BuildSizeIssue>> { [entry.path] = new List<BuildSizeIssue> { issue } });
+
+            var index = rows.FindIndex(a => a.path == entry.path);
+            if (index < 0)
+                return;
+
+            list.SetSelection(index);
+            list.ScrollToItem(index);
+        }
+
+        void ConfirmFixAll()
+        {
+            var fixes = GetShownFixes();
+            if (EditorUtility.DisplayDialog("Fix all", DescribeFixes(fixes), "Fix", "Cancel"))
+                ApplyFixes(fixes);
+        }
+
+        void ApplyFixes(Dictionary<string, List<BuildSizeIssue>> fixes)
+        {
+            BuildSizeFixes.Apply(fixes);
+            Reload();
+        }
+
+        Dictionary<string, List<BuildSizeIssue>> GetShownFixes()
+        {
+            return rows
+                .Select(a => (a.path, fixes: GetIssues(a).Where(i => i.applyFix != null).ToList()))
+                .Where(a => a.fixes.Count > 0)
+                .ToDictionary(a => a.path, a => a.fixes);
+        }
+
+        static string DescribeFixes(Dictionary<string, List<BuildSizeIssue>> fixes)
+        {
+            var counts = fixes.Values
+                .SelectMany(f => f)
+                .GroupBy(i => i.title)
+                .Select(g => $"{g.Key}: {g.Count()}");
+            var names = fixes.Keys.Take(MaxListedAssets).ToList();
+            if (fixes.Count > names.Count)
+                names.Add($"and {fixes.Count - names.Count} more");
+
+            return $"This changes the import settings of {fixes.Count} {(fixes.Count == 1 ? "asset" : "assets")}.\n\n" +
+                   $"{string.Join("\n", counts)}\n\n" +
+                   $"{string.Join("\n", names)}\n\n" +
+                   "Unity can't undo this, so commit your project first.";
         }
 
         static void Ping(AssetSizeEntry entry)
