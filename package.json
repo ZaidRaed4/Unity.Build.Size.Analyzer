@@ -1,0 +1,13 @@
+{
+  "name": "com.buildsizeanalyzer.editor",
+  "version": "0.1.0",
+  "displayName": "Build Size Analyzer",
+  "description": "Records how much each asset contributes to your player build.",
+  "unity": "2022.3",
+  "keywords": [
+    "build",
+    "size",
+    "report",
+    "optimization"
+  ]
+}
