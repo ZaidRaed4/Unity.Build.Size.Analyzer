@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
@@ -10,8 +9,6 @@ namespace BuildSizeAnalyzer
 {
     public class BuildSizeHook : IPostprocessBuildWithReport
     {
-        public const string OutputPath = "Library/BuildSizeAnalyzer/last-build.json";
-
         const string UnknownPath = "(no source asset)";
 
         public int callbackOrder => int.MaxValue;
@@ -28,8 +25,8 @@ namespace BuildSizeAnalyzer
                     return;
                 }
 
-                Save(data);
-                Debug.Log($"Build Size Analyzer: saved {data.assets.Count} assets to {OutputPath}");
+                data.Save();
+                Debug.Log($"Build Size Analyzer: saved {data.assets.Count} assets to {BuildSizeData.FilePath}");
             }
             catch (Exception e)
             {
@@ -78,28 +75,5 @@ namespace BuildSizeAnalyzer
                 assets = assets
             };
         }
-
-        static void Save(BuildSizeData data)
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(OutputPath));
-            File.WriteAllText(OutputPath, JsonUtility.ToJson(data, true));
-        }
-    }
-
-    [Serializable]
-    public class BuildSizeData
-    {
-        public long totalSize;
-        public string buildTarget;
-        public string timestamp;
-        public List<AssetSizeEntry> assets = new List<AssetSizeEntry>();
-    }
-
-    [Serializable]
-    public class AssetSizeEntry
-    {
-        public string path;
-        public string type;
-        public long size;
     }
 }
