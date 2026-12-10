@@ -16,12 +16,14 @@ namespace BuildSizeAnalyzer
         const int MaxListedAssets = 10;
         const string NoReportMessage = "No build report yet. Build your project and the results will show up here.";
         const string BrokenReportMessage = "The last build report could not be read. Build your project again to replace it.";
+        const string OldReportNote = "This report is from an older version, so it doesn't say how much of the build each asset takes. To see that, change any asset and build again, or make a clean build.";
+        const string NotMeasuredNote = "How much of the build each asset takes couldn't be measured for this build, so assets are sorted by unpacked size.";
+        const string Unknown = "-";
 
         readonly List<AssetSizeEntry> rows = new List<AssetSizeEntry>();
 
         BuildSizeData data;
         Dictionary<string, List<BuildSizeIssue>> issues = new Dictionary<string, List<BuildSizeIssue>>();
-        long assetsTotal;
 
         ToolbarSearchField search;
         DropdownField typeFilter;
@@ -30,8 +32,10 @@ namespace BuildSizeAnalyzer
         Label message;
         Label totalValue;
         Label assetsValue;
+        Label unpackedValue;
         Label targetValue;
         Label dateValue;
+        Label note;
         Label footer;
         Button fixAll;
         MultiColumnListView list;
@@ -41,7 +45,7 @@ namespace BuildSizeAnalyzer
         public static void Open()
         {
             var window = GetWindow<BuildSizeWindow>("Build Size");
-            window.minSize = new Vector2(620, 320);
+            window.minSize = new Vector2(700, 320);
         }
 
         void OnEnable()
@@ -72,6 +76,11 @@ namespace BuildSizeAnalyzer
             rootVisualElement.Add(content);
 
             content.Add(CreateSummary());
+
+            note = new Label();
+            note.AddToClassList("note");
+            content.Add(note);
+
             content.Add(CreateToolbar());
             content.Add(CreateList());
 
@@ -89,7 +98,8 @@ namespace BuildSizeAnalyzer
             var summary = new VisualElement();
             summary.AddToClassList("summary");
             totalValue = AddStat(summary, "Build size");
-            assetsValue = AddStat(summary, "Assets before compression");
+            assetsValue = AddStat(summary, "Assets in build");
+            unpackedValue = AddStat(summary, "Assets unpacked");
             targetValue = AddStat(summary, "Target");
             dateValue = AddStat(summary, "Built");
             return summary;
@@ -170,8 +180,9 @@ namespace BuildSizeAnalyzer
                 bindCell = BindPathCell
             });
             list.columns.Add(CreateTextColumn("type", "Type", 100, false, entry => entry.type));
-            list.columns.Add(CreateTextColumn("size", "Size", 80, true, entry => EditorUtility.FormatBytes(entry.size)));
-            list.columns.Add(CreateTextColumn("share", "% of assets", 85, true, FormatShare));
+            list.columns.Add(CreateTextColumn("build", "In build", 80, true, entry => FormatBuildSize(entry.buildSize)));
+            list.columns.Add(CreateTextColumn("share", "% of build", 80, true, FormatShare));
+            list.columns.Add(CreateTextColumn("size", "Unpacked", 80, true, entry => EditorUtility.FormatBytes(entry.size)));
             list.columns.Add(CreateTextColumn("issues", "Issues", 160, false, FormatIssues));
 
 #if UNITY_6000_0_OR_NEWER
@@ -179,7 +190,7 @@ namespace BuildSizeAnalyzer
 #else
             list.sortingEnabled = true;
 #endif
-            list.sortColumnDescriptions.Add(new SortColumnDescription("size", SortDirection.Descending));
+            list.sortColumnDescriptions.Add(new SortColumnDescription("build", SortDirection.Descending));
             list.columnSortingChanged += RefreshRows;
             list.selectionChanged += items => OnSelected(items.FirstOrDefault() as AssetSizeEntry);
             list.itemsChosen += items => Select(items.FirstOrDefault() as AssetSizeEntry);
@@ -230,8 +241,16 @@ namespace BuildSizeAnalyzer
 
         string FormatShare(AssetSizeEntry entry)
         {
-            var share = assetsTotal > 0 ? 100.0 * entry.size / assetsTotal : 0;
+            if (!data.hasBuildSizes || data.totalSize <= 0)
+                return Unknown;
+
+            var share = 100.0 * entry.buildSize / data.totalSize;
             return share > 0 && share < 0.1 ? "< 0.1%" : $"{share:0.0}%";
+        }
+
+        string FormatBuildSize(long size)
+        {
+            return data.hasBuildSizes ? EditorUtility.FormatBytes(size) : Unknown;
         }
 
         string FormatIssues(AssetSizeEntry entry)
@@ -271,11 +290,13 @@ namespace BuildSizeAnalyzer
             issues = BuildSizeRules.Check(data);
             onlyIssues.text = $"Only issues ({issues.Count})";
 
-            assetsTotal = data.assets.Sum(a => a.size);
             totalValue.text = EditorUtility.FormatBytes(data.totalSize);
-            assetsValue.text = EditorUtility.FormatBytes(assetsTotal);
+            assetsValue.text = FormatBuildSize(data.assets.Sum(a => a.buildSize));
+            unpackedValue.text = EditorUtility.FormatBytes(data.assets.Sum(a => a.size));
             targetValue.text = data.buildTarget;
             dateValue.text = FormatDate(data.timestamp);
+            note.text = data.assets.Any(a => a.parts.Count > 0) ? NotMeasuredNote : OldReportNote;
+            note.EnableInClassList("hidden", data.hasBuildSizes);
 
             var types = data.assets.Select(a => a.type).Distinct().OrderBy(t => t, StringComparer.OrdinalIgnoreCase);
             typeFilter.choices = new[] { AllTypes }.Concat(types).ToList();
@@ -312,7 +333,7 @@ namespace BuildSizeAnalyzer
                 list.ScrollToItem(0);
             ShowDetails(null);
 
-            footer.text = $"{rows.Count} of {data.assets.Count} assets, {EditorUtility.FormatBytes(rows.Sum(a => a.size))}";
+            footer.text = $"{rows.Count} of {data.assets.Count} assets, {DescribeSize(rows.Sum(a => a.buildSize), rows.Sum(a => a.size))}";
 
             var fixableCount = GetShownFixes().Count;
             fixAll.text = $"Fix all ({fixableCount})";
@@ -322,11 +343,8 @@ namespace BuildSizeAnalyzer
         IEnumerable<AssetSizeEntry> Sort(IEnumerable<AssetSizeEntry> entries)
         {
             var sort = list.sortedColumns.FirstOrDefault();
-            if (sort == null)
-                return entries;
-
-            var descending = sort.direction == SortDirection.Descending;
-            switch (sort.columnName)
+            var descending = sort == null || sort.direction == SortDirection.Descending;
+            switch (sort?.columnName)
             {
                 case "path":
                     return Order(entries, a => a.path, StringComparer.OrdinalIgnoreCase, descending);
@@ -334,8 +352,10 @@ namespace BuildSizeAnalyzer
                     return Order(entries, a => a.type, StringComparer.OrdinalIgnoreCase, descending);
                 case "issues":
                     return Order(entries, a => GetIssues(a).Count, Comparer<int>.Default, descending);
-                default:
+                case "size":
                     return Order(entries, a => a.size, Comparer<long>.Default, descending);
+                default:
+                    return Order(entries, a => data.hasBuildSizes ? a.buildSize : a.size, Comparer<long>.Default, descending);
             }
         }
 
@@ -359,12 +379,11 @@ namespace BuildSizeAnalyzer
 
             foreach (var issue in found)
             {
-                var saving = issue.saving > 0 ? $"could save about {EditorUtility.FormatBytes(issue.saving)} before compression" : "saving depends on whether you need it";
                 var header = new VisualElement();
                 header.AddToClassList("detail-header");
                 details.Add(header);
 
-                var title = new Label($"{issue.title}, {saving}");
+                var title = new Label($"{issue.title}, {DescribeSaving(entry, issue)}");
                 title.AddToClassList("detail-title");
                 header.Add(title);
 
@@ -374,6 +393,19 @@ namespace BuildSizeAnalyzer
                 AddDetail(issue.problem, "detail-text");
                 AddDetail(issue.fix, "detail-text");
             }
+        }
+
+        string DescribeSaving(AssetSizeEntry entry, BuildSizeIssue issue)
+        {
+            return issue.saving > 0
+                ? $"could save up to {DescribeSize(issue.saving * entry.buildSize / entry.size, issue.saving)}"
+                : "saving depends on whether you need it";
+        }
+
+        string DescribeSize(long buildSize, long unpackedSize)
+        {
+            var unpacked = $"{EditorUtility.FormatBytes(unpackedSize)} unpacked";
+            return data.hasBuildSizes ? $"{EditorUtility.FormatBytes(buildSize)} in the build, {unpacked}" : unpacked;
         }
 
         void AddDetail(string text, string className)

@@ -46,6 +46,17 @@ namespace BuildSizeAnalyzer
             importer.SetPlatformTextureSettings(settings);
         }
 
+        internal static void UseAstc(TextureImporter importer, string platform)
+        {
+            var settings = new TextureImporterPlatformSettings();
+            GetTextureSettings(importer, platform).CopyTo(settings);
+            settings.name = platform;
+            settings.overridden = true;
+            settings.format = TextureImporterFormat.ASTC_6x6;
+            settings.textureCompression = TextureImporterCompression.Compressed;
+            importer.SetPlatformTextureSettings(settings);
+        }
+
         internal static void LimitTextureSize(TextureImporter importer, string platform, int maxSize)
         {
             var settings = GetTextureSettings(importer, platform);

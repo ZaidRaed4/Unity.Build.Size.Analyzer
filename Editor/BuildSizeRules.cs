@@ -25,6 +25,8 @@ namespace BuildSizeAnalyzer
         const long MaxResourceSize = 1024 * 1024;
         const int MaxTextureSize = 2048;
         const float MinClipLength = 2;
+        const GraphicsFormat AstcFormat = GraphicsFormat.RGBA_ASTC6X6_UNorm;
+        static readonly string[] HdrExtensions = { ".exr", ".hdr" };
 
         public static Dictionary<string, List<BuildSizeIssue>> Check(BuildSizeData data)
         {
@@ -117,27 +119,44 @@ namespace BuildSizeAnalyzer
                 };
             }
 
+            var isAndroid = platform == NamedBuildTarget.Android.TargetName;
+            var isHdr = GraphicsFormatUtility.IsHDRFormat(current) || HdrExtensions.Contains(Path.GetExtension(asset.path).ToLowerInvariant());
+            var canUseAstc = isAndroid && !isHdr && CanCompress(AstcFormat, size, hasMipmaps);
+            if (canUseAstc)
+                compressedBytesPerPixel = GetCompressedBytesPerPixel(AstcFormat);
+
             var compressedSize = size.x * size.y * compressedBytesPerPixel * (hasMipmaps ? 4.0 / 3 : 1);
-            return new BuildSizeIssue
+            var issue = new BuildSizeIssue
             {
                 title = "Uncompressed texture",
                 problem = $"{(isCompressed ? "Compression is on, but" : "Compression is off, and")} Unity can't compress {size.x} x {size.y}{(IsEtc1(target) ? " as ETC" : "")}{(hasMipmaps ? " with mipmaps" : "")}.",
-                fix = DescribeSizeFix(target, hasMipmaps, platform) + (isCompressed ? "" : " Then choose a compressed format."),
                 saving = Math.Max(0, asset.size - (long)compressedSize)
             };
+
+            if (canUseAstc)
+            {
+                issue.fix = "Use ASTC for this texture on Android, which works at any size. Check that it still looks good.";
+                issue.applyFix = i => BuildSizeFixes.UseAstc((TextureImporter)i, platform);
+            }
+            else
+            {
+                issue.fix = DescribeSizeFix(target, hasMipmaps, isAndroid && !isHdr) + (isCompressed ? "" : " Then choose a compressed format.");
+            }
+
+            return issue;
         }
 
-        static string DescribeSizeFix(GraphicsFormat format, bool hasMipmaps, string platform)
+        static string DescribeSizeFix(GraphicsFormat format, bool hasMipmaps, bool supportsAstc)
         {
+            if (hasMipmaps && supportsAstc)
+                return "Turn off Generate Mipmaps if you don't need them, so ASTC can compress it. Or make both sides powers of two.";
+
             if (hasMipmaps)
                 return IsEtc1(format)
                     ? "Make both sides powers of two."
                     : "Turn off Generate Mipmaps and make both sides multiples of 4, or make both sides powers of two.";
 
-            var resize = $"Resize the image so both sides are {(IsEtc1(format) ? "powers of two" : "multiples of 4")}";
-            return platform == NamedBuildTarget.Android.TargetName
-                ? $"{resize}, or switch Android's texture compression format to ASTC in Player Settings."
-                : $"{resize}.";
+            return $"Resize the image so both sides are {(IsEtc1(format) ? "powers of two" : "multiples of 4")}.";
         }
 
         static BuildSizeIssue CheckTextureSize(AssetSizeEntry asset, TextureImporter importer, string platform)

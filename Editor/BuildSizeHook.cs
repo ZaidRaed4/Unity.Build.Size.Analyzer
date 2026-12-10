@@ -43,6 +43,7 @@ namespace BuildSizeAnalyzer
                     message = "Build Size Analyzer: Unity reused cached assets, so the build size was updated and the asset sizes were kept.";
                 }
 
+                data.hasBuildSizes = MeasureBuildSizes(data, report);
                 data.Save();
                 File.Delete(FailedBuildPath);
                 Debug.Log(message);
@@ -86,32 +87,18 @@ namespace BuildSizeAnalyzer
 
         static BuildSizeData Collect(BuildReport report)
         {
-            var sizesByPath = new Dictionary<string, Dictionary<string, long>>();
-
-            foreach (var packed in report.packedAssets)
-            {
-                foreach (var info in packed.contents)
+            var assets = report.packedAssets
+                .Select(packed => (file: packed.shortPath, packed.contents))
+                .SelectMany(packed => packed.contents.Select(info => (packed.file, info)))
+                .GroupBy(item => string.IsNullOrEmpty(item.info.sourceAssetPath) ? UnknownPath : item.info.sourceAssetPath)
+                .Select(asset => new AssetSizeEntry
                 {
-                    var path = string.IsNullOrEmpty(info.sourceAssetPath) ? UnknownPath : info.sourceAssetPath;
-                    var type = info.type != null ? info.type.Name : "Unknown";
-
-                    if (!sizesByPath.TryGetValue(path, out var sizesByType))
-                    {
-                        sizesByType = new Dictionary<string, long>();
-                        sizesByPath[path] = sizesByType;
-                    }
-
-                    sizesByType.TryGetValue(type, out var size);
-                    sizesByType[type] = size + (long)info.packedSize;
-                }
-            }
-
-            var assets = sizesByPath
-                .Select(entry => new AssetSizeEntry
-                {
-                    path = entry.Key,
-                    type = entry.Value.OrderByDescending(t => t.Value).First().Key,
-                    size = entry.Value.Values.Sum()
+                    path = asset.Key,
+                    type = GetMainType(asset.Select(item => item.info)),
+                    size = asset.Sum(item => (long)item.info.packedSize),
+                    parts = asset
+                        .Select(item => new AssetPart { file = item.file, offset = (long)item.info.offset, size = (long)item.info.packedSize })
+                        .ToList()
                 })
                 .OrderByDescending(a => a.size)
                 .ThenBy(a => a.path, StringComparer.Ordinal)
@@ -119,11 +106,37 @@ namespace BuildSizeAnalyzer
 
             return new BuildSizeData
             {
-                totalSize = report.GetFiles().Where(f => IsShipped(f.path)).Sum(f => (long)f.size),
+                totalSize = GetShippedFiles(report).Sum(f => (long)f.size),
                 buildTarget = report.summary.platform.ToString(),
                 timestamp = DateTime.UtcNow.ToString("o"),
                 assets = assets
             };
+        }
+
+        static string GetMainType(IEnumerable<PackedAssetInfo> contents)
+        {
+            return contents
+                .GroupBy(info => info.type != null ? info.type.Name : "Unknown")
+                .OrderByDescending(type => type.Sum(info => (long)info.packedSize))
+                .First().Key;
+        }
+
+        static bool MeasureBuildSizes(BuildSizeData data, BuildReport report)
+        {
+            try
+            {
+                return BuildSizeMeasurer.Measure(data.assets, GetShippedFiles(report).Select(f => f.path));
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"Build Size Analyzer: could not measure the assets in the build. {e}");
+                return false;
+            }
+        }
+
+        static IEnumerable<BuildFile> GetShippedFiles(BuildReport report)
+        {
+            return report.GetFiles().Where(f => IsShipped(f.path));
         }
 
         static bool IsShipped(string path)
